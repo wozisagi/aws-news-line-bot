@@ -1,0 +1,215 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AWS News Notifier - Step Functions + EventBridge Scheduler + SSM Parameter Store Access
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: aws-news-notifier
+  ScheduleTimezone:
+    Type: String
+    Default: Asia/Tokyo
+    Description: Timezone for schedule execution.
+  ScheduleCron:
+    Type: String
+    Default: cron(30 7 * * ? *)
+    Description: Run every day at 07:30 JST.
+  SSMParameterPathPrefix:
+    Type: String
+    Default: /line
+    Description: SSM parameter prefix (e.g., /line)
+  KmsKeyArnForParameters:
+    Type: String
+    Default: ""
+    Description: "(optional) Custom KMS key ARN for SecureString values."
+  NotificationEmail:
+    Type: String
+    Description: Email address for error notifications.
+
+Conditions:
+  HasCustomKms: !Not [!Equals [!Ref KmsKeyArnForParameters, ""]]
+
+Resources:
+  # ------------------------------------------------------------------
+  # SNS Topic for Error Notifications
+  # ------------------------------------------------------------------
+  ErrorNotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-error-topic"
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref NotificationEmail
+
+  # ------------------------------------------------------------------
+  # Lambda Function
+  # ------------------------------------------------------------------
+  AwsNewsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-function"
+      CodeUri: src/
+      Handler: main.lambda_handler
+      Runtime: python3.12
+      Architectures:
+        - arm64
+      Timeout: 900
+      MemorySize: 512
+      Environment:
+        Variables:
+          APP_ENV: "prod"
+          PARAM_LINE_ACCESS_TOKEN_NAME: !Sub "${SSMParameterPathPrefix}/access_token"
+          PARAM_LINE_SECRET_NAME:        !Sub "${SSMParameterPathPrefix}/secret"
+          PARAM_LINE_USER_ID_NAME:       !Sub "${SSMParameterPathPrefix}/user_id"
+          PROJECT_NAME: !Ref ProjectName
+      Policies:
+        - AWSLambdaBasicExecutionRole
+        - Statement:
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+              - ssm:GetParameterHistory
+              - ssm:PutParameter
+            Resource:
+              - !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SSMParameterPathPrefix}/*"
+        - Statement:
+            Effect: Allow
+            Action: kms:Decrypt
+            Resource: !If [HasCustomKms, !Ref KmsKeyArnForParameters, "*"]
+            Condition:
+              StringEquals:
+                kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+        - Statement:
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+            Resource:
+              - arn:aws:bedrock:ap-northeast-1::foundation-model/deepseek.v3-v1:0
+              - arn:aws:bedrock:ap-northeast-1::foundation-model/openai.gpt-oss-120b-1:0
+
+  AwsNewsFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AwsNewsFunction}"
+      RetentionInDays: 7
+
+  # ------------------------------------------------------------------
+  # Step Functions State Machine
+  # ------------------------------------------------------------------
+  AwsNewsStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${ProjectName}-state-machine"
+      Definition:
+        Comment: "AWS News Notification Workflow with Retry and Error Handling"
+        StartAt: InvokeLambda
+        States:
+          InvokeLambda:
+            Type: Task
+            Resource: !GetAtt AwsNewsFunction.Arn
+            Catch:
+              - ErrorEquals: ["States.ALL"]
+                Next: NotifyFailure
+            End: True
+          NotifyFailure:
+            Type: Task
+            Resource: "arn:aws:states:::sns:publish"
+            Parameters:
+              TopicArn: !Ref ErrorNotificationTopic
+              Message: "AWS News Bot処理が失敗しました。CloudWatch Logsを確認してください。"
+              Subject: "【Failure】AWS News Bot Error"
+            End: True
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref AwsNewsFunction
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt ErrorNotificationTopic.TopicName
+
+  AwsNewsStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${ProjectName}-state-machine"
+      RetentionInDays: 7
+
+  # ------------------------------------------------------------------
+  # EventBridge Scheduler
+  # ------------------------------------------------------------------
+  # ------------------------------------------------------------------
+  # EventBridge Scheduler (3 schedules per day)
+  # ------------------------------------------------------------------
+  DailyMorningSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${ProjectName}-daily-morning"
+      Description: "Run Step Functions at 07:30 JST"
+      State: ENABLED
+      ScheduleExpression: "cron(30 7 * * ? *)"
+      ScheduleExpressionTimezone: !Ref ScheduleTimezone
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Ref AwsNewsStateMachine
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"source":"scheduler","reason":"morning"}'
+
+  DailyNoonSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${ProjectName}-daily-noon"
+      Description: "Run Step Functions at 12:15 JST"
+      State: ENABLED
+      ScheduleExpression: "cron(15 12 * * ? *)"
+      ScheduleExpressionTimezone: !Ref ScheduleTimezone
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Ref AwsNewsStateMachine
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"source":"scheduler","reason":"noon"}'
+
+  DailyEveningSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub "${ProjectName}-daily-evening"
+      Description: "Run Step Functions at 18:00 JST"
+      State: ENABLED
+      ScheduleExpression: "cron(0 18 * * ? *)"
+      ScheduleExpressionTimezone: !Ref ScheduleTimezone
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      Target:
+        Arn: !Ref AwsNewsStateMachine
+        RoleArn: !GetAtt SchedulerInvokeRole.Arn
+        Input: '{"source":"scheduler","reason":"evening"}'
+
+  SchedulerInvokeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeStepFunctions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: states:StartExecution
+                Resource: !Ref AwsNewsStateMachine
+
+Outputs:
+  LambdaFunctionName:
+    Value: !Ref AwsNewsFunction
+  StateMachineArn:
+    Value: !Ref AwsNewsStateMachine
+  ScheduleMorningName:
+    Value: !Ref DailyMorningSchedule
+  ScheduleNoonName:
+    Value: !Ref DailyNoonSchedule
+  ScheduleEveningName:
+    Value: !Ref DailyEveningSchedule

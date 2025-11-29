@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual Environment
+venv/
+env/
+ENV/
+.venv/
+
+# AWS SAM
+.aws-sam/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+debug_output.log
+output.log
+test.log
+verification_*.log
+
+# Environment variables
+.env
+.env.local
+
+# Temporary files
+*.tmp
+*.temp
+
+# SAM config (optional - remove if you want to commit it)
+samconfig.toml
+
+# Documentation
+docs/unit_test.md
+docs/integration_test.md
+docs/system_test.md
+docs/qiita_troubleshooting.md
+
+# Internal/Dev files
+walkthrough.md
+template-sam.yaml
+events/
+task.md
+
