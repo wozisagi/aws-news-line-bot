@@ -20,6 +20,7 @@ graph TD
     SNS -->|Email| Admin[管理者メールアドレス]
     RSS -->|News Data| Lambda
 ```
+![Architecture Diagram](images/architecture_diagram.png)
 
 ## 2. コンポーネント定義
 

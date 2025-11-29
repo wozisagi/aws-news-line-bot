@@ -4,7 +4,6 @@ AWSの最新情報（What's New, News Blog）を自動的に収集・要約し�
 毎日のAWS情報のキャッチアップを効率化するために開発されました。
 
 ![Architecture Diagram](docs/images/architecture_diagram.png)
-*(Note: You may need to place an architecture diagram image at this path)*
 
 ## 特徴
 
