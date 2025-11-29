@@ -3,23 +3,6 @@
 ## 1. システム構成図
 本システムの全体アーキテクチャは以下の通りである。AWSサーバーレスサービスを活用し、運用負荷の低い構成とする。
 
-```mermaid
-graph TD
-    Scheduler[EventBridge Scheduler] -->|毎日 07:30, 12:30, 18:00 JST| SFn[Step Functions]
-    SFn -->|Invoke| Lambda[AWS Lambda\n(AwsNewsFunction)]
-    
-    subgraph AWS Cloud
-        Lambda -->|Get/Put LastTime| SSM[SSM Parameter Store]
-        Lambda -->|Invoke Model| Bedrock[Amazon Bedrock\n(Deepseek v3 / GPT-OSS)]
-        Lambda -->|Fetch RSS| RSS[AWS RSS Feeds]
-        
-        SFn -.->|Catch Error| SNS[Amazon SNS]
-    end
-    
-    Lambda -->|Push Message| LINE[LINE Messaging API]
-    SNS -->|Email| Admin[管理者メールアドレス]
-    RSS -->|News Data| Lambda
-```
 ![Architecture Diagram](images/architecture_diagram.png)
 
 ## 2. コンポーネント定義
